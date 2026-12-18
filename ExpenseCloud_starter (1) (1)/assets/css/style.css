@@ -1,0 +1,5 @@
+/* Styles propres à ExpenseCloud */
+body { background: #f8faf6; }
+.card { border: 0; box-shadow: 0 1px 4px rgba(0, 0, 0, .08); border-radius: 10px; }
+.navbar-brand { letter-spacing: .5px; }
+table th { white-space: nowrap; }
