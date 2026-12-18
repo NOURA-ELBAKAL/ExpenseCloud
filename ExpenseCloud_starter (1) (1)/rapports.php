@@ -1,6 +1,7 @@
 <?php
-session_start();
+require_once __DIR__ . '/includes/auth.php';
 require_once __DIR__ . '/config/db.php';
+requirePage();
 
 $par_categorie = $pdo->query("
     SELECT c.nom, COUNT(d.id) AS nb, COALESCE(SUM(d.montant), 0) AS total

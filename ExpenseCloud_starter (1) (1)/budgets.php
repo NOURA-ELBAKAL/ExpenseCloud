@@ -1,8 +1,8 @@
 <?php
-session_start();
+require_once __DIR__ . '/includes/auth.php';
 require_once __DIR__ . '/config/db.php';
+requirePage();
 
-function flash($type, $msg) { $_SESSION['flash'] = ['type' => $type, 'msg' => $msg]; }
 
 // AJOUTER BUDGET
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajouter'])) {

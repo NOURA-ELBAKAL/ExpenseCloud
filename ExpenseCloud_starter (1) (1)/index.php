@@ -1,6 +1,8 @@
 <?php
-require_once 'config/db.php';
-require_once 'includes/header.php';
+require_once __DIR__ . '/includes/auth.php';
+require_once __DIR__ . '/config/db.php';
+requirePage();
+require_once __DIR__ . '/includes/header.php';
 
 $total = $pdo->query("SELECT SUM(montant) as t FROM depenses")->fetch()['t'] ?? 0;
 $budgetTotal = $pdo->query("SELECT SUM(montant_max) as b FROM budgets")->fetch()['b'] ?? 0;
