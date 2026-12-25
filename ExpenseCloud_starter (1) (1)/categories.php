@@ -1,4 +1,6 @@
 <?php
+require_once __DIR__ . '/includes/auth.php';
+requirePage();
 require_once __DIR__ . '/config/db.php';
 require_once __DIR__ . '/includes/csrf.php';
 
