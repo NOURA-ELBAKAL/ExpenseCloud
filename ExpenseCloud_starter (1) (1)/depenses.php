@@ -30,7 +30,13 @@ if (isset($_GET['delete'])) {
     header("Location: depenses.php");
     exit;
 }
-
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['valider'])) {
+    csrf_verify();
+    if (aRole(['responsable', 'admin'])) {
+        $pdo->prepare("UPDATE depenses SET statut = 'validee' WHERE id = ?")->execute([$_POST['valider']]);
+    }
+    header('Location: depenses.php'); exit;
+}
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     csrf_verify();
     $description = trim($_POST['description'] ?? '');
@@ -186,6 +192,13 @@ th,td{padding:10px;border-bottom:1px solid #ddd;text-align:left}
             <a href="<?php echo htmlspecialchars($d['justificatif']); ?>" target="_blank">Voir</a>
           <?php else: ?>Aucun<?php endif; ?>
         </td>
+        <?php if (aRole(['responsable', 'admin']) && $d['statut'] !== 'validee'): ?>
+  <form method="POST" style="display:inline">
+    <?= csrf_field() ?>
+    <input type="hidden" name="valider" value="<?= (int) $d['id'] ?>">
+    <button class="btn">Valider</button>
+  </form>
+<?php endif; ?>
         <td>
           <a href="depenses.php?edit=<?php echo $d['id']; ?>" class="btn-edit">Modifier</a>
           <a href="depenses.php?delete=<?php echo $d['id']; ?>" class="btn-del" onclick="return confirm('Supprimer ?')">Supprimer</a>
