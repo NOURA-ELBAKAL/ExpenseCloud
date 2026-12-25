@@ -2,15 +2,28 @@
 require_once __DIR__ . '/includes/auth.php';
 requirePage();
 require_once 'config/db.php';
-require_once 'includes/header.php';
 
 // AJOUTER BUDGET
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajouter'])) {
     $periode = in_array($_POST['periode'], ['mensuel', 'annuel']) ? $_POST['periode'] : 'mensuel';
-    $mois = ($periode === 'annuel' || empty($_POST['mois'])) ? null : (int) $_POST['mois'];
+    $mois = $periode === 'annuel' ? null : (int) $_POST['mois'];
 
-    $sql = "INSERT INTO budgets (categorie_id, montant_max, mois, annee, periode) VALUES (?, ?, ?, ?, ?)";
-    $pdo->prepare($sql)->execute([$_POST['categorie_id'], $_POST['montant_max'], $mois, $_POST['annee'], $periode]);
+    if ($periode === 'mensuel' && ($mois < 1 || $mois > 12)) {
+        flash('danger', 'Le mois est obligatoire pour un budget mensuel.');
+        header('Location: budgets.php'); exit;
+    }
+
+    // Vérifier les doublons
+    $check = $pdo->prepare("SELECT COUNT(*) FROM budgets WHERE categorie_id = ? AND annee = ? AND periode = ? AND COALESCE(mois, 0) = (? + 0)");
+    $check->execute([$_POST['categorie_id'], $_POST['annee'], $periode, $mois ?? 0]);
+
+    if ($check->fetchColumn() > 0) {
+        flash('danger', 'Ce budget existe déjà pour cette catégorie et cette période.');
+    } else {
+        $sql = "INSERT INTO budgets (categorie_id, montant_max, mois, annee, periode) VALUES (?, ?, ?, ?, ?)";
+        $pdo->prepare($sql)->execute([$_POST['categorie_id'], $_POST['montant_max'], $mois, $_POST['annee'], $periode]);
+        flash('success', 'Budget enregistré.');
+    }
     header('Location: budgets.php'); exit;
 }
 // SUPPRIMER
@@ -21,6 +34,8 @@ if (isset($_GET['supprimer'])) {
 
 $categories = $pdo->query("SELECT * FROM categories")->fetchAll();
 $budgets = $pdo->query("SELECT b.*, c.nom AS cat FROM budgets b LEFT JOIN categories c ON b.categorie_id = c.id ORDER BY b.annee DESC, b.mois DESC")->fetchAll();
+
+require_once 'includes/header.php';
 ?>
 
 <div class="container mt-4">
