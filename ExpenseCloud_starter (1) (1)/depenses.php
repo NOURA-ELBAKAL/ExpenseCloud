@@ -1,188 +1,197 @@
 <?php
-require_once __DIR__ . '/includes/auth.php';
 require_once __DIR__ . '/config/db.php';
-requirePage();
-
-$moi      = utilisateur();
-$voitTout = aRole(['responsable', 'admin']);   // voit et valide les dépenses de tout le monde
-
-function trouverDepense($pdo, $id) {
-    $s = $pdo->prepare("SELECT * FROM depenses WHERE id = ?");
-    $s->execute([$id]);
-    return $s->fetch();
-}
-// Admin : tout. Sinon : seulement ses propres dépenses encore "en attente"
-function peutModifier(array $d) {
-    if (aRole(['admin'])) return true;
-    return (int)$d['utilisateur_id'] === utilisateur()['id'] && $d['statut'] === 'en_attente';
-}
-
-$categories = $pdo->query("SELECT id, nom FROM categories ORDER BY nom")->fetchAll();
-
-// SUPPRIMER
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['supprimer'])) {
-    $d = trouverDepense($pdo, (int)$_POST['supprimer']);
-    if ($d && peutModifier($d)) {
-        $pdo->prepare("DELETE FROM depenses WHERE id = ?")->execute([$d['id']]);
-        flash('success', 'Dépense supprimée.');
-    } else {
-        flash('danger', "Vous n'avez pas le droit de supprimer cette dépense.");
-    }
-    header('Location: depenses.php'); exit;
-}
-
-// VALIDER / REFUSER (responsable et admin)
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_POST['valider']) || isset($_POST['refuser']))) {
-    $id = (int)($_POST['valider'] ?? $_POST['refuser']);
-    $d  = trouverDepense($pdo, $id);
-    if (!$voitTout || !$d) {
-        flash('danger', 'Action non autorisée.');
-    } elseif ((int)$d['utilisateur_id'] === $moi['id'] && !aRole(['admin'])) {
-        flash('warning', 'Vous ne pouvez pas valider votre propre dépense.');
-    } else {
-        $statut = isset($_POST['valider']) ? 'validee' : 'refusee';
-        $pdo->prepare("UPDATE depenses SET statut = ? WHERE id = ?")->execute([$statut, $id]);
-        flash('success', $statut === 'validee' ? 'Dépense validée.' : 'Dépense refusée.');
-    }
-    header('Location: depenses.php'); exit;
-}
-
-// AJOUTER / MODIFIER
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['enregistrer'])) {
-    $description = trim($_POST['description'] ?? '');
-    $montant     = (float)($_POST['montant'] ?? 0);
-    $cat_id      = (int)($_POST['categorie_id'] ?? 0);
-    $date        = $_POST['date'] ?? date('Y-m-d');
-    $edit_id     = (int)($_POST['edit_id'] ?? 0);
-
-    $catExiste = $pdo->prepare("SELECT COUNT(*) FROM categories WHERE id = ?");
-    $catExiste->execute([$cat_id]);
-
-    if ($description === '' || $montant <= 0 || !$catExiste->fetchColumn()) {
-        flash('danger', 'Données invalides : description, montant > 0 et catégorie sont obligatoires.');
-    } elseif ($edit_id > 0) {
-        $d = trouverDepense($pdo, $edit_id);
-        if ($d && peutModifier($d)) {
-            $pdo->prepare("UPDATE depenses SET categorie_id=?, montant=?, date_depense=?, description=? WHERE id=?")
-                ->execute([$cat_id, $montant, $date, $description, $edit_id]);
-            flash('success', 'Dépense modifiée.');
-        } else {
-            flash('danger', "Vous n'avez pas le droit de modifier cette dépense.");
-        }
-    } else {
-        $pdo->prepare("INSERT INTO depenses (utilisateur_id, categorie_id, montant, date_depense, description) VALUES (?, ?, ?, ?, ?)")
-            ->execute([$moi['id'], $cat_id, $montant, $date, $description]);
-        flash('success', 'Dépense ajoutée.');
-    }
-    header('Location: depenses.php'); exit;
-}
-
-// Dépense à modifier
+require_once __DIR__ . '/includes/csrf.php';
+if (!isset($_SESSION['user_id'])) { $_SESSION['user_id'] = $_SESSION['utilisateur_id'] ?? 1; }
+if (!isset($pdo) && isset($db)) { $pdo = $db; }
+$message = "";
 $edit = null;
+
+// Dossier uploads/
+$dossier_uploads = __DIR__ . '/uploads';
+if (!is_dir($dossier_uploads)) { mkdir($dossier_uploads, 0777, true); }
+
 if (isset($_GET['edit'])) {
-    $d = trouverDepense($pdo, (int)$_GET['edit']);
-    if ($d && peutModifier($d)) { $edit = $d; }
-    else { flash('danger', 'Modification non autorisée.'); header('Location: depenses.php'); exit; }
+    $s = $pdo->prepare("SELECT * FROM depenses WHERE id = ?");
+    $s->execute([$_GET['edit']]);
+    $edit = $s->fetch(PDO::FETCH_ASSOC);
 }
 
-// Liste : l'employé ne voit que SES dépenses
-$sql = "SELECT d.*, c.nom AS categorie, u.nom AS employe
-        FROM depenses d
-        LEFT JOIN categories c ON d.categorie_id = c.id
-        LEFT JOIN utilisateurs u ON d.utilisateur_id = u.id";
+if (isset($_GET['delete'])) {
+    $s = $pdo->prepare("SELECT justificatif FROM depenses WHERE id = ?");
+    $s->execute([$_GET['delete']]);
+    $ancienne = $s->fetch(PDO::FETCH_ASSOC);
+    if (!empty($ancienne['justificatif']) && file_exists(__DIR__ . '/' . $ancienne['justificatif'])) {
+        unlink(__DIR__ . '/' . $ancienne['justificatif']);
+    }
+    $s = $pdo->prepare("DELETE FROM depenses WHERE id = ?");
+    $s->execute([$_GET['delete']]);
+    header("Location: depenses.php");
+    exit;
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    csrf_verify();
+    $description = trim($_POST['description'] ?? '');
+    $montant = floatval($_POST['montant'] ?? 0);
+    $categorie_nom = trim($_POST['categorie'] ?? 'Transport');
+    $date = $_POST['date'] ?? date('Y-m-d');
+    $edit_id = $_POST['edit_id'] ?? '';
+    $justificatif = $_POST['ancien_justificatif'] ?? null;
+
+    // Upload justificatif : PDF, JPG, PNG, max 2 Mo
+    if (isset($_FILES['justificatif']) && $_FILES['justificatif']['error'] !== UPLOAD_ERR_NO_FILE) {
+        if ($_FILES['justificatif']['error'] !== UPLOAD_ERR_OK) {
+            $message = "Erreur lors de l'envoi du fichier.";
+        } else {
+            $extensions = ['jpg', 'jpeg', 'png', 'pdf'];
+            $extension = strtolower(pathinfo($_FILES['justificatif']['name'], PATHINFO_EXTENSION));
+            if (!in_array($extension, $extensions, true)) {
+                $message = "Format non autorisé. Utilisez JPG, PNG ou PDF.";
+            } elseif ($_FILES['justificatif']['size'] > 2 * 1024 * 1024) {
+                $message = "Fichier trop grand, maximum 2 Mo.";
+            } else {
+                $nom_fichier = time() . '_' . uniqid() . '.' . $extension;
+                if (move_uploaded_file($_FILES['justificatif']['tmp_name'], $dossier_uploads . '/' . $nom_fichier)) {
+                    $justificatif = 'uploads/' . $nom_fichier;
+                } else {
+                    $message = "Impossible d'enregistrer le fichier dans uploads/.";
+                }
+            }
+        }
+    }
+
+    if ($message === '' && $description !== '' && $montant > 0) {
+        try {
+            $cat_id = 1;
+            $c = $pdo->prepare("SELECT id FROM categories WHERE nom = ? LIMIT 1");
+            $c->execute([$categorie_nom]);
+            $row = $c->fetch(PDO::FETCH_ASSOC);
+            if ($row) $cat_id = $row['id'];
+
+            if ($edit_id !== '') {
+                $stmt = $pdo->prepare("UPDATE depenses SET categorie_id=?, montant=?, date_depense=?, description=?, justificatif=? WHERE id=?");
+                $stmt->execute([$cat_id, $montant, $date, $description, $justificatif, $edit_id]);
+                $message = "Dépense modifiée !";
+            } else {
+                $stmt = $pdo->prepare("INSERT INTO depenses (utilisateur_id, categorie_id, montant, date_depense, description, justificatif) VALUES (?, ?, ?, ?, ?, ?)");
+                $stmt->execute([$_SESSION['user_id'], $cat_id, $montant, $date, $description, $justificatif]);
+                $message = "Dépense ajoutée !";
+            }
+        } catch (Exception $e) { $message = "Erreur : " . $e->getMessage(); }
+    }
+}
+
+// Catégories pour les listes
+$categories = $pdo->query("SELECT * FROM categories ORDER BY nom")->fetchAll(PDO::FETCH_ASSOC);
+
+// Recherche par date et catégorie
+$recherche_date = $_GET['recherche_date'] ?? '';
+$recherche_categorie = $_GET['recherche_categorie'] ?? '';
+$sql = "SELECT d.*, c.nom AS categorie_nom FROM depenses d LEFT JOIN categories c ON d.categorie_id = c.id WHERE 1=1";
 $params = [];
-if (!$voitTout) { $sql .= " WHERE d.utilisateur_id = ?"; $params[] = $moi['id']; }
+if ($recherche_date !== '') { $sql .= " AND d.date_depense = ?"; $params[] = $recherche_date; }
+if ($recherche_categorie !== '') { $sql .= " AND c.nom = ?"; $params[] = $recherche_categorie; }
 $sql .= " ORDER BY d.date_depense DESC, d.id DESC";
 $stmt = $pdo->prepare($sql);
 $stmt->execute($params);
-$depenses = $stmt->fetchAll();
-$total = array_sum(array_column($depenses, 'montant'));
+$depenses = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
-$badges = [
-    'en_attente' => ['warning text-dark', 'En attente'],
-    'validee'    => ['success', 'Validée'],
-    'refusee'    => ['danger', 'Refusée'],
-];
-
-require_once __DIR__ . '/includes/header.php';
+$total = 0;
+foreach ($depenses as $d) { $total += floatval($d['montant'] ?? 0); }
 ?>
+<!DOCTYPE html>
+<html lang="fr">
+<head><meta charset="UTF-8"><title>Mes Dépenses</title>
+<style>
+body{font-family:Arial;padding:20px;background:#f5f5f5}
+.container{max-width:800px;margin:auto;background:white;padding:20px;border-radius:10px}
+input,select{width:100%;padding:10px;margin:5px 0;border:1px solid #ddd;border-radius:5px}
+.btn{background:#28a745;color:white;padding:10px 20px;border:none;border-radius:5px;cursor:pointer}
+.btn-retour{background:#6c757d;color:white;padding:8px 15px;text-decoration:none;border-radius:5px}
+.btn-edit{background:#ffc107;padding:5px 10px;text-decoration:none;border-radius:5px;color:black}
+.btn-del{background:#dc3545;color:white;padding:5px 10px;text-decoration:none;border-radius:5px}
+table{width:100%;border-collapse:collapse;margin-top:20px}
+th,td{padding:10px;border-bottom:1px solid #ddd;text-align:left}
+.msg{background:#d4edda;padding:10px;border-radius:5px;margin:10px 0}
+.recherche{display:flex;gap:10px;align-items:end;margin-top:20px}
+.recherche div{flex:1}
+</style>
+</head>
+<body>
+<div class="container">
+  <a href="index.php" class="btn-retour">← Retour Dashboard</a>
+  <a href="budgets.php" class="btn-retour">Budgets</a>
+  <h1>Mes Dépenses</h1>
+  <h3>Total : <?php echo number_format($total, 2); ?> DH</h3>
+  <?php if ($message): ?><div class="msg"><?php echo htmlspecialchars($message); ?></div><?php endif; ?>
+  <form method="POST" enctype="multipart/form-data">
+    <?= csrf_field() ?>
+    <input type="hidden" name="edit_id" value="<?php echo $edit ? $edit['id'] : ''; ?>">
+    <input type="hidden" name="ancien_justificatif" value="<?php echo $edit ? htmlspecialchars($edit['justificatif'] ?? '') : ''; ?>">
+    <label>Description</label>
+    <input type="text" name="description" value="<?php echo $edit ? htmlspecialchars($edit['description']) : ''; ?>" placeholder="Ex: Taxi" required>
+    <label>Montant (DH)</label>
+    <input type="number" step="0.01" name="montant" value="<?php echo $edit ? $edit['montant'] : ''; ?>" placeholder="Ex: 100" required>
+    <label>Catégorie</label>
+    <select name="categorie">
+      <?php foreach ($categories as $c): ?>
+      <option value="<?= htmlspecialchars($c['nom']) ?>" <?= ($edit && $edit['categorie_id'] == $c['id']) ? 'selected' : '' ?>><?= htmlspecialchars($c['nom']) ?></option>
+      <?php endforeach; ?>
+    </select>
+    <label>Date</label>
+    <input type="date" name="date" value="<?php echo $edit ? $edit['date_depense'] : date('Y-m-d'); ?>" required>
+    <label>Justificatif (PDF, JPG ou PNG, maximum 2 Mo)</label>
+    <input type="file" name="justificatif" accept=".jpg,.jpeg,.png,.pdf">
+    <?php if ($edit && !empty($edit['justificatif'])): ?>
+      <p>Fichier actuel : <a href="<?php echo htmlspecialchars($edit['justificatif']); ?>" target="_blank">Voir le justificatif</a></p>
+    <?php endif; ?>
+    <br><br>
+    <button type="submit" class="btn"><?php echo $edit ? 'Enregistrer Modification' : '+ Ajouter Dépense'; ?></button>
+    <?php if ($edit): ?><a href="depenses.php" class="btn-retour">Annuler</a><?php endif; ?>
+  </form>
 
-<h2>💳 <?= $voitTout ? 'Toutes les dépenses' : 'Mes dépenses' ?></h2>
-<p class="text-muted">Total : <b><?= number_format($total, 2, ',', ' ') ?> DH</b></p>
-
-<div class="card p-3 mb-4">
-  <h5><?= $edit ? 'Modifier la dépense' : 'Nouvelle dépense' ?></h5>
-  <form method="POST" class="row g-2">
-    <input type="hidden" name="edit_id" value="<?= $edit ? (int)$edit['id'] : '' ?>">
-    <div class="col-md-4">
-      <input type="text" name="description" class="form-control" placeholder="Description (ex: Taxi)"
-             value="<?= $edit ? htmlspecialchars($edit['description']) : '' ?>" required>
+  <form method="GET" class="recherche">
+    <div>
+      <label>Recherche par date</label>
+      <input type="date" name="recherche_date" value="<?= htmlspecialchars($recherche_date) ?>">
     </div>
-    <div class="col-md-2">
-      <input type="number" step="0.01" min="0.01" name="montant" class="form-control" placeholder="Montant DH"
-             value="<?= $edit ? $edit['montant'] : '' ?>" required>
-    </div>
-    <div class="col-md-2">
-      <select name="categorie_id" class="form-select" required>
+    <div>
+      <label>Recherche par catégorie</label>
+      <select name="recherche_categorie">
+        <option value="">Toutes les catégories</option>
         <?php foreach ($categories as $c): ?>
-          <option value="<?= $c['id'] ?>" <?= ($edit && $edit['categorie_id'] == $c['id']) ? 'selected' : '' ?>>
-            <?= htmlspecialchars($c['nom']) ?>
-          </option>
+        <option value="<?= htmlspecialchars($c['nom']) ?>" <?= $recherche_categorie === $c['nom'] ? 'selected' : '' ?>><?= htmlspecialchars($c['nom']) ?></option>
         <?php endforeach; ?>
       </select>
     </div>
-    <div class="col-md-2">
-      <input type="date" name="date" class="form-control"
-             value="<?= $edit ? $edit['date_depense'] : date('Y-m-d') ?>" required>
-    </div>
-    <div class="col-md-2 d-flex gap-1">
-      <button name="enregistrer" class="btn btn-success w-100"><?= $edit ? 'Modifier' : '+ Ajouter' ?></button>
-      <?php if ($edit): ?><a href="depenses.php" class="btn btn-secondary">✕</a><?php endif; ?>
-    </div>
+    <button type="submit" class="btn">Rechercher</button>
+    <a href="depenses.php" class="btn-retour">Réinitialiser</a>
   </form>
-</div>
 
-<div class="card p-3 mb-5">
-  <div class="table-responsive">
-    <table class="table align-middle">
-      <thead>
-        <tr>
-          <th>Date</th>
-          <?php if ($voitTout): ?><th>Employé</th><?php endif; ?>
-          <th>Description</th><th>Catégorie</th><th>Montant</th><th>Statut</th><th></th>
-        </tr>
-      </thead>
-      <tbody>
-        <?php if (empty($depenses)): ?>
-          <tr><td colspan="7" class="text-center text-muted">Aucune dépense enregistrée.</td></tr>
-        <?php else: foreach ($depenses as $d): ?>
-          <?php [$classe, $libelle] = $badges[$d['statut']] ?? ['secondary', $d['statut']]; ?>
-          <tr>
-            <td><?= htmlspecialchars($d['date_depense']) ?></td>
-            <?php if ($voitTout): ?><td><?= htmlspecialchars($d['employe'] ?? '—') ?></td><?php endif; ?>
-            <td><?= htmlspecialchars($d['description']) ?></td>
-            <td><span class="badge bg-primary"><?= htmlspecialchars($d['categorie'] ?? '—') ?></span></td>
-            <td><?= number_format($d['montant'], 2, ',', ' ') ?> DH</td>
-            <td><span class="badge bg-<?= $classe ?>"><?= $libelle ?></span></td>
-            <td class="text-end">
-              <?php if ($voitTout && $d['statut'] === 'en_attente'): ?>
-                <form method="POST" class="d-inline">
-                  <button name="valider" value="<?= $d['id'] ?>" class="btn btn-success btn-sm">Valider</button>
-                  <button name="refuser" value="<?= $d['id'] ?>" class="btn btn-outline-danger btn-sm">Refuser</button>
-                </form>
-              <?php endif; ?>
-              <?php if (peutModifier($d)): ?>
-                <a href="depenses.php?edit=<?= $d['id'] ?>" class="btn btn-warning btn-sm">Modifier</a>
-                <form method="POST" class="d-inline" onsubmit="return confirmerSuppression()">
-                  <button name="supprimer" value="<?= $d['id'] ?>" class="btn btn-danger btn-sm">Supprimer</button>
-                </form>
-              <?php endif; ?>
-            </td>
-          </tr>
-        <?php endforeach; endif; ?>
-      </tbody>
-    </table>
-  </div>
+  <table>
+    <tr><th>Date</th><th>Description</th><th>Catégorie</th><th>Montant</th><th>Justificatif</th><th>Action</th></tr>
+    <?php if (empty($depenses)): ?>
+      <tr><td colspan="6" style="text-align:center; color:#6c757d; padding:20px;">Aucune dépense trouvée.</td></tr>
+    <?php else: ?>
+      <?php foreach ($depenses as $d): ?>
+      <tr>
+        <td><?php echo htmlspecialchars($d['date_depense'] ?? ''); ?></td>
+        <td><?php echo htmlspecialchars($d['description'] ?? ''); ?></td>
+        <td><?php echo htmlspecialchars($d['categorie_nom'] ?? ''); ?></td>
+        <td><?php echo htmlspecialchars($d['montant'] ?? ''); ?> DH</td>
+        <td>
+          <?php if (!empty($d['justificatif'])): ?>
+            <a href="<?php echo htmlspecialchars($d['justificatif']); ?>" target="_blank">Voir</a>
+          <?php else: ?>Aucun<?php endif; ?>
+        </td>
+        <td>
+          <a href="depenses.php?edit=<?php echo $d['id']; ?>" class="btn-edit">Modifier</a>
+          <a href="depenses.php?delete=<?php echo $d['id']; ?>" class="btn-del" onclick="return confirm('Supprimer ?')">Supprimer</a>
+        </td>
+      </tr>
+      <?php endforeach; ?>
+    <?php endif; ?>
+  </table>
 </div>
-
-<?php require_once __DIR__ . '/includes/footer.php'; ?>
+</body>
+</html>
