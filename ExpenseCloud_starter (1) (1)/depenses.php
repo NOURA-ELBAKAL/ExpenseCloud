@@ -1,10 +1,26 @@
 <?php
 require_once __DIR__ . '/includes/auth.php';
-requirePage();
 require_once __DIR__ . '/config/db.php';
 require_once __DIR__ . '/includes/csrf.php';
-$_SESSION['user_id'] = utilisateur()['id'];
-if (!isset($pdo) && isset($db)) { $pdo = $db; }
+requirePage();
+$user_id = (int) utilisateur()['id'];
+// L'employé ne voit et ne touche que ses propres dépenses
+$seul = roleActuel() === 'employe';
+
+function trouverDepense($pdo, $id, $user_id, $seul) {
+    $sql = "SELECT * FROM depenses WHERE id = ?";
+    $params = [$id];
+    if ($seul) { $sql .= " AND utilisateur_id = ?"; $params[] = $user_id; }
+    $s = $pdo->prepare($sql);
+    $s->execute($params);
+    return $s->fetch(PDO::FETCH_ASSOC) ?: null;
+}
+
+function refuser() {
+    http_response_code(403);
+    exit('Accès refusé.');
+}
+
 $message = "";
 $edit = null;
 
@@ -13,23 +29,10 @@ $dossier_uploads = __DIR__ . '/uploads';
 if (!is_dir($dossier_uploads)) { mkdir($dossier_uploads, 0777, true); }
 
 if (isset($_GET['edit'])) {
-    $s = $pdo->prepare("SELECT * FROM depenses WHERE id = ?");
-    $s->execute([$_GET['edit']]);
-    $edit = $s->fetch(PDO::FETCH_ASSOC);
+    $edit = trouverDepense($pdo, $_GET['edit'], $user_id, $seul);
+    if (!$edit) { refuser(); }
 }
 
-if (isset($_GET['delete'])) {
-    $s = $pdo->prepare("SELECT justificatif FROM depenses WHERE id = ?");
-    $s->execute([$_GET['delete']]);
-    $ancienne = $s->fetch(PDO::FETCH_ASSOC);
-    if (!empty($ancienne['justificatif']) && file_exists(__DIR__ . '/' . $ancienne['justificatif'])) {
-        unlink(__DIR__ . '/' . $ancienne['justificatif']);
-    }
-    $s = $pdo->prepare("DELETE FROM depenses WHERE id = ?");
-    $s->execute([$_GET['delete']]);
-    header("Location: depenses.php");
-    exit;
-}
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['valider'])) {
     csrf_verify();
     if (aRole(['responsable', 'admin'])) {
@@ -39,12 +42,30 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['valider'])) {
 }
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     csrf_verify();
+
+    // Suppression : POST + CSRF + vérification du propriétaire
+    if (isset($_POST['delete_id'])) {
+        $d = trouverDepense($pdo, $_POST['delete_id'], $user_id, $seul);
+        if (!$d) { refuser(); }
+        $pdo->prepare("DELETE FROM depenses WHERE id = ?")->execute([$d['id']]);
+        if (!empty($d['justificatif']) && is_file(__DIR__ . '/' . $d['justificatif'])) {
+            unlink(__DIR__ . '/' . $d['justificatif']);
+        }
+        header("Location: depenses.php");
+        exit;
+    }
+
     $description = trim($_POST['description'] ?? '');
     $montant = floatval($_POST['montant'] ?? 0);
     $categorie_nom = trim($_POST['categorie'] ?? 'Transport');
     $date = $_POST['date'] ?? date('Y-m-d');
     $edit_id = $_POST['edit_id'] ?? '';
-    $justificatif = $_POST['ancien_justificatif'] ?? null;
+    $justificatif = null;
+    if ($edit_id !== '') {
+        $ancienne = trouverDepense($pdo, $edit_id, $user_id, $seul);
+        if (!$ancienne) { refuser(); }
+        $justificatif = $ancienne['justificatif'];
+    }
 
     // Upload justificatif : PDF, JPG, PNG, max 2 Mo
     if (isset($_FILES['justificatif']) && $_FILES['justificatif']['error'] !== UPLOAD_ERR_NO_FILE) {
@@ -82,7 +103,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $message = "Dépense modifiée !";
             } else {
                 $stmt = $pdo->prepare("INSERT INTO depenses (utilisateur_id, categorie_id, montant, date_depense, description, justificatif) VALUES (?, ?, ?, ?, ?, ?)");
-                $stmt->execute([$_SESSION['user_id'], $cat_id, $montant, $date, $description, $justificatif]);
+                $stmt->execute([$user_id, $cat_id, $montant, $date, $description, $justificatif]);
                 $message = "Dépense ajoutée !";
             }
         } catch (Exception $e) { $message = "Erreur : " . $e->getMessage(); }
@@ -97,6 +118,7 @@ $recherche_date = $_GET['recherche_date'] ?? '';
 $recherche_categorie = $_GET['recherche_categorie'] ?? '';
 $sql = "SELECT d.*, c.nom AS categorie_nom FROM depenses d LEFT JOIN categories c ON d.categorie_id = c.id WHERE 1=1";
 $params = [];
+if ($seul) { $sql .= " AND d.utilisateur_id = ?"; $params[] = $user_id; }
 if ($recherche_date !== '') { $sql .= " AND d.date_depense = ?"; $params[] = $recherche_date; }
 if ($recherche_categorie !== '') { $sql .= " AND c.nom = ?"; $params[] = $recherche_categorie; }
 $sql .= " ORDER BY d.date_depense DESC, d.id DESC";
@@ -135,7 +157,6 @@ th,td{padding:10px;border-bottom:1px solid #ddd;text-align:left}
   <form method="POST" enctype="multipart/form-data">
     <?= csrf_field() ?>
     <input type="hidden" name="edit_id" value="<?php echo $edit ? $edit['id'] : ''; ?>">
-    <input type="hidden" name="ancien_justificatif" value="<?php echo $edit ? htmlspecialchars($edit['justificatif'] ?? '') : ''; ?>">
     <label>Description</label>
     <input type="text" name="description" value="<?php echo $edit ? htmlspecialchars($edit['description']) : ''; ?>" placeholder="Ex: Taxi" required>
     <label>Montant (DH)</label>
@@ -192,6 +213,7 @@ th,td{padding:10px;border-bottom:1px solid #ddd;text-align:left}
             <a href="<?php echo htmlspecialchars($d['justificatif']); ?>" target="_blank">Voir</a>
           <?php else: ?>Aucun<?php endif; ?>
         </td>
+        <td>
         <?php if (aRole(['responsable', 'admin']) && $d['statut'] !== 'validee'): ?>
   <form method="POST" style="display:inline">
     <?= csrf_field() ?>
@@ -199,9 +221,12 @@ th,td{padding:10px;border-bottom:1px solid #ddd;text-align:left}
     <button class="btn">Valider</button>
   </form>
 <?php endif; ?>
-        <td>
           <a href="depenses.php?edit=<?php echo $d['id']; ?>" class="btn-edit">Modifier</a>
-          <a href="depenses.php?delete=<?php echo $d['id']; ?>" class="btn-del" onclick="return confirm('Supprimer ?')">Supprimer</a>
+          <form method="POST" action="depenses.php" style="display:inline" onsubmit="return confirm('Supprimer ?')">
+            <?= csrf_field() ?>
+            <input type="hidden" name="delete_id" value="<?= (int) $d['id'] ?>">
+            <button type="submit" class="btn-del" style="border:none;cursor:pointer">Supprimer</button>
+          </form>
         </td>
       </tr>
       <?php endforeach; ?>
