@@ -21,6 +21,7 @@ function refuser() {
     exit('Accès refusé.');
 }
 
+function verrouillee($d, $seul) { return $seul && $d['statut'] === 'validee'; }
 $message = "";
 $edit = null;
 
@@ -30,7 +31,7 @@ if (!is_dir($dossier_uploads)) { mkdir($dossier_uploads, 0777, true); }
 
 if (isset($_GET['edit'])) {
     $edit = trouverDepense($pdo, $_GET['edit'], $user_id, $seul);
-    if (!$edit) { refuser(); }
+    if (!$edit || verrouillee($edit, $seul)) { refuser(); }
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['valider'])) {
@@ -46,7 +47,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     // Suppression : POST + CSRF + vérification du propriétaire
     if (isset($_POST['delete_id'])) {
         $d = trouverDepense($pdo, $_POST['delete_id'], $user_id, $seul);
-        if (!$d) { refuser(); }
+        if (!$d || verrouillee($d, $seul)) { refuser(); }
         $pdo->prepare("DELETE FROM depenses WHERE id = ?")->execute([$d['id']]);
         if (!empty($d['justificatif']) && is_file(__DIR__ . '/' . $d['justificatif'])) {
             unlink(__DIR__ . '/' . $d['justificatif']);
@@ -63,7 +64,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $justificatif = null;
     if ($edit_id !== '') {
         $ancienne = trouverDepense($pdo, $edit_id, $user_id, $seul);
-        if (!$ancienne) { refuser(); }
+        if (!$ancienne || verrouillee($ancienne, $seul)) { refuser(); }
         $justificatif = $ancienne['justificatif'];
     }
 
@@ -221,12 +222,12 @@ th,td{padding:10px;border-bottom:1px solid #ddd;text-align:left}
     <button class="btn">Valider</button>
   </form>
 <?php endif; ?>
-          <a href="depenses.php?edit=<?php echo $d['id']; ?>" class="btn-edit">Modifier</a>
+          <?php if (!verrouillee($d, $seul)): ?><a href="depenses.php?edit=<?php echo $d['id']; ?>" class="btn-edit">Modifier</a>
           <form method="POST" action="depenses.php" style="display:inline" onsubmit="return confirm('Supprimer ?')">
             <?= csrf_field() ?>
             <input type="hidden" name="delete_id" value="<?= (int) $d['id'] ?>">
             <button type="submit" class="btn-del" style="border:none;cursor:pointer">Supprimer</button>
-          </form>
+          </form><?php endif; ?>
         </td>
       </tr>
       <?php endforeach; ?>
