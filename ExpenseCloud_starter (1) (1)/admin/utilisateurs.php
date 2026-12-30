@@ -71,4 +71,4 @@ require_once '../includes/header.php';
   </div>
   <?php if (!$utilisateurs): ?><p class="text-muted">Aucun utilisateur pour le moment.</p><?php endif; ?>
 </div>
-<?php require_once '../includes/footer.php'; ?>
+<?php require_once '../includes/footer.php'; ?><!-- Page utilisateurs admin - Oumayma Guennaoui -->

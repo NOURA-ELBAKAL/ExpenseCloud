@@ -119,4 +119,4 @@ new Chart(document.getElementById('chartCat'), {
   }
 });
 </script>
-<?php require_once '../includes/footer.php'; ?>
+<?php require_once '../includes/footer.php'; ?><!-- Page rapports admin - Oumayma Guennaoui -->
