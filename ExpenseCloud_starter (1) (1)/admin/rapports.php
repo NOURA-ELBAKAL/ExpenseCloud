@@ -7,10 +7,10 @@ $annee = (int)($_GET['annee'] ?? date('Y'));
 $mois = (int)($_GET['mois'] ?? 0);
 $categorieId = (int)($_GET['categorie_id'] ?? 0);
 
-$where = "d.statut = 'validee' AND YEAR(d.date_depense) = ?";
+$where = "d.statut = 'validee' AND CAST(strftime('%Y', d.date_depense) AS INTEGER) = ?";
 $params = [$annee];
 if ($mois >= 1 && $mois <= 12) {
-    $where .= " AND MONTH(d.date_depense) = ?";
+    $where .= " AND CAST(strftime('%m', d.date_depense) AS INTEGER) = ?";
     $params[] = $mois;
 }
 if ($categorieId > 0) {
@@ -22,15 +22,15 @@ $stmt = $pdo->prepare("SELECT COALESCE(SUM(d.montant),0) FROM depenses d WHERE $
 $stmt->execute($params);
 $total = (float)$stmt->fetchColumn();
 
-$stmt = $pdo->prepare("SELECT MONTH(d.date_depense) AS mois, SUM(d.montant) AS total
-    FROM depenses d WHERE d.statut='validee' AND YEAR(d.date_depense)=?
-    GROUP BY MONTH(d.date_depense) ORDER BY mois");
+$stmt = $pdo->prepare("SELECT CAST(strftime('%m', d.date_depense) AS INTEGER) AS mois, SUM(d.montant) AS total
+    FROM depenses d WHERE d.statut='validee' AND CAST(strftime('%Y', d.date_depense) AS INTEGER)=?
+    GROUP BY mois ORDER BY mois");
 $stmt->execute([$annee]);
 $parMois = array_fill(1, 12, 0);
 foreach ($stmt->fetchAll() as $r) { $parMois[(int)$r['mois']] = (float)$r['total']; }
 
-$parAnnee = $pdo->query("SELECT YEAR(date_depense) AS annee, SUM(montant) AS total
-    FROM depenses WHERE statut='validee' GROUP BY YEAR(date_depense) ORDER BY annee")->fetchAll();
+$parAnnee = $pdo->query("SELECT CAST(strftime('%Y', date_depense) AS INTEGER) AS annee, SUM(montant) AS total
+    FROM depenses WHERE statut='validee' GROUP BY annee ORDER BY annee")->fetchAll();
 
 $stmt = $pdo->prepare("SELECT c.nom, SUM(d.montant) AS total
     FROM depenses d JOIN categories c ON c.id = d.categorie_id
@@ -119,4 +119,4 @@ new Chart(document.getElementById('chartCat'), {
   }
 });
 </script>
-<?php require_once '../includes/footer.php'; ?><!-- Page rapports admin - Oumayma Guennaoui -->
+<?php require_once '../includes/footer.php'; ?>
